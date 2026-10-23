@@ -14,6 +14,9 @@ subtitles, and it appears in Jellyfin ready to watch.
 | **Bazarr**      | Subtitles, automatically                                                           | [http://localhost:6767](http://localhost:6767)       |
 | **SABnzbd**     | Usenet downloader                                                                  | [http://localhost:8080](http://localhost:8080)       |
 | **qBittorrent** | Torrent downloader                                                                 | [http://localhost:8090](http://localhost:8090)       |
+| **Kavita**      | Read books, comics and magazines (epub, pdf, cbz/cbr) in the browser               | [http://localhost:5000](http://localhost:5000)       |
+| **Audiobookshelf** | Listen to audiobooks, remembers where you stopped; phone + TV apps              | [http://localhost:13378](http://localhost:13378)     |
+| **LazyLibrarian** | Finds + downloads books, audiobooks, comics and magazines (the "Sonarr" of this group) | [http://localhost:5299](http://localhost:5299) |
 | **gluetun**     | VPN tunnel + kill switch                                                           | [http://localhost:8010](http://localhost:8010) (API) |
 | Byparr                | FlareSolverr-compatible Cloudflare solver — `setup` registers it in Prowlarr; tag indexers `byparr` to use it | —                                                  |
 | Recyclarr             | Syncs TRaSH Guides quality profiles into Sonarr/Radarr (scheduled, not a live UI)  | —                                                  |
@@ -790,6 +793,79 @@ these are your own accounts, the script has no business creating them:
 - **ROMs** — copy them into `games\<system>\` over the
   [SMB share](#bringing-in-an-existing-library-from-another-pc), then **Scan
   Library** on the new Books library.
+
+## Books, audiobooks, comics and magazines
+
+Four extra folders next to `movies` and `tv`, three extra containers:
+
+| Folder                          | Read/listened to in | Found + sorted by |
+| ------------------------------- | ------------------- | ----------------- |
+| `$MEDIA_ROOT/library/books`     | Kavita              | LazyLibrarian     |
+| `$MEDIA_ROOT/library/comics`    | Kavita              | LazyLibrarian     |
+| `$MEDIA_ROOT/library/magazines` | Kavita              | LazyLibrarian     |
+| `$MEDIA_ROOT/library/audiobooks`| Audiobookshelf      | LazyLibrarian     |
+
+Jellyfin is deliberately not used for these: its book reader is weak, and its
+"Books" library type is already taken by [JellyEmu](#retro-gaming--jellyemu).
+
+```bash
+sudo scripts/setup-books.sh      # folders, containers, LazyLibrarian wiring
+```
+
+Safe to re-run. It creates the folders owned by 1000:1000 *before* the
+containers start (Docker would otherwise create them as root), points
+LazyLibrarian at those folders and at qBittorrent (label `lazylibrarian`), and
+adds every enabled torrent indexer from Prowlarr as a Torznab provider. With
+`docker-compose.novpn.yml` run it as
+`QBIT_HOST=qbittorrent PROWLARR_HOST=prowlarr sudo -E scripts/setup-books.sh`.
+
+### One-time manual steps (you pick the passwords)
+
+1. **Kavita** → `:5000` → create the admin account → *Libraries → Add Library*,
+   one each: **Books** → `/books`, **Comics** → `/comics`, **Magazines** →
+   `/magazines` (choose the library type that matches).
+2. **Audiobookshelf** → `:13378` → create the root account → *Add library* →
+   type *Audiobooks* → folder `/audiobooks`.
+3. **LazyLibrarian** → `:5299` → *Config → Processing*: check the destination
+   folders; *Config → Downloaders*: *Test* qBittorrent; *Config → Providers*:
+   *Test* the Torznab entries and delete the ones that have nothing to do with
+   books (YTS, Nyaa and showRSS were copied from Prowlarr too).
+
+### How to find and download something
+
+Everything starts in **LazyLibrarian**; Kavita/Audiobookshelf only show what
+has arrived (they rescan on a schedule; trigger *Scan* for an instant refresh).
+Menu names can differ slightly between LazyLibrarian versions.
+
+- **A book or audiobook** — *Authors* → type the author, add them → open the
+  author → mark the titles you want as **Wanted**. It searches the providers,
+  hands the best match to qBittorrent and, when done, moves the file to
+  `books/` (ebook) or `audiobooks/` (audiobook). One-off: search the title in
+  the *Books* tab and click **Wanted**; tick audiobook there for the audio edition.
+- **A magazine** — *Magazines* → *Add* a title ("Quest", "Kijk") → each new
+  issue is searched for on a schedule and lands in
+  `magazines/<Title>/<IssueDate>`.
+- **A comic** — *Comics* → add the series; issues land in
+  `comics/<Title>/<Issue>`.
+- **Something you already have** — copy it into the matching folder over the
+  [SMB share](#bringing-in-an-existing-library-from-another-pc), then *Scan*
+  in Kavita/Audiobookshelf. No LazyLibrarian needed.
+
+### Watch out for
+
+- **Dutch magazines (Quest, Kijk) are the hard part.** They mostly live on
+  Usenet or private trackers; the public torrent indexers here often have
+  nothing. With no Usenet provider in SABnzbd, expect gaps — copying issues in
+  by hand always works.
+- **Fake releases exist for books too** (an `.exe`/`.zip` posing as a book).
+  Only epub, pdf, cbz/cbr, mp3 and m4b are configured; anything else is ignored.
+- **Keep LazyLibrarian's "direct download" providers off** (Anna's Archive and
+  similar). Those fetch straight from websites, *outside* the VPN. Torrents via
+  qBittorrent are VPN-routed; direct downloads are not.
+- LazyLibrarian stores the qBittorrent password in plain text in its
+  `config.ini` (its own format). The web UIs are LAN-only, like the rest.
+- Same spinning disk as everything else: a big audiobook download can slow
+  video start-up while it runs (see [Hardware transcoding](#hardware-transcoding)).
 
 ## Download quality and speed controls
 
