@@ -973,6 +973,7 @@ here — the only action it can take is *un*-parking something.
 | `MAX_RETRIES`           | `2`                  | Stopped attempts allowed before picking the best and giving up on the rest |
 | `POLL_INTERVAL_SECONDS` | `60`                 | How often it checks                                                        |
 | `INDEXER_CHECK_INTERVAL_SECONDS` | `900` (15 min) | How often to re-test indexers stuck in Sonarr/Radarr's backoff. Each retest hits a real tracker — don't lower this much |
+| `MISSING_SEARCH_INTERVAL_SECONDS` | `86400` (24 h) | How often speed-monitor starts a *Missing Episodes* / *Missing Movies* search in Sonarr/Radarr. Safety net for items RSS sync scrolled past (it only sees each tracker's newest uploads; *arr never retries on its own). `0` disables. Hits every indexer for every missing item, so keep it slow |
 
 **Watch it work:**
 

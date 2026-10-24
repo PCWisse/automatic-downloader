@@ -52,6 +52,13 @@ ACTIVE_STATES = {"downloading", "stalledDL", "metaDL", "forcedDL"}
 # request to a real tracker, so this must not run on the 60s download loop.
 INDEXER_CHECK_INTERVAL_SECONDS = int(os.environ.get("INDEXER_CHECK_INTERVAL_SECONDS", 15 * 60))
 
+# How often to ask Sonarr/Radarr to search for everything monitored, already
+# released and still missing. 0 disables it. RSS sync only sees each tracker's
+# newest uploads, so an episode whose good release lands during a busy hour
+# (e.g. a Friday with several new episodes) can scroll past it and is never
+# searched again -- *arr does not retry back-catalogue searches on its own.
+MISSING_SEARCH_INTERVAL_SECONDS = int(os.environ.get("MISSING_SEARCH_INTERVAL_SECONDS", 24 * 3600))
+
 
 # Sonarr/Radarr health-check identifiers for "indexers are in backoff". Matched
 # on `source` rather than the message text, which is prose and changes.
@@ -59,6 +66,10 @@ INDEXER_HEALTH_SOURCES = {"IndexerStatusCheck", "IndexerLongTermStatusCheck"}
 
 # Unix timestamp of the last indexer sweep. 0 = never, so the first cycle runs.
 last_indexer_check: float = 0.0
+
+# Same, for the missing-item search. Starts at "now" rather than 0 so a
+# restart doesn't fire a full search against every tracker each time.
+last_missing_search: float = time.time()
 
 # hash -> unix timestamp when it first dropped below the threshold.
 # In-memory only -- resetting this on restart just gives a slow torrent a
@@ -288,6 +299,24 @@ def check_indexers() -> None:
         retest_stuck_indexers(app_name, base_url, api_key)
 
 
+def search_missing() -> None:
+    for app_name, base_url, api_key, command in (
+        ("sonarr", SONARR_URL, SONARR_API_KEY, "MissingEpisodeSearch"),
+        ("radarr", RADARR_URL, RADARR_API_KEY, "MissingMoviesSearch"),
+    ):
+        try:
+            r = requests.post(
+                f"{base_url}/api/v3/command",
+                headers={"X-Api-Key": api_key},
+                json={"name": command},
+                timeout=30,
+            )
+            r.raise_for_status()
+            log(f"missing-search: started {command} on {app_name}")
+        except Exception as e:
+            log(f"ERROR starting {command} on {app_name}: {e}")
+
+
 def resolve_episode(key: str) -> None:
     """MAX_RETRIES reached: pick the best-progressed stopped candidate, resume
     it, leave the rest stopped (never deleted), and stop managing this item."""
@@ -382,13 +411,14 @@ def main() -> None:
         f"config: threshold={SPEED_THRESHOLD_BPS/1024/1024:.2f} MiB/s, "
         f"sustained={SUSTAINED_SECONDS/60:.0f} min, grace={GRACE_PERIOD_SECONDS/60:.0f} min, "
         f"poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_RETRIES}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
-        f"indexer_check={INDEXER_CHECK_INTERVAL_SECONDS/60:.0f} min"
+        f"indexer_check={INDEXER_CHECK_INTERVAL_SECONDS/60:.0f} min, "
+        f"missing_search={MISSING_SEARCH_INTERVAL_SECONDS/3600:.0f} h (0 = off)"
     )
     load_state()
     qbit_login()
     log("qBittorrent login OK")
 
-    global last_indexer_check
+    global last_indexer_check, last_missing_search
     while True:
         try:
             check_once()
@@ -402,6 +432,10 @@ def main() -> None:
                 check_indexers()
             except Exception as e:
                 log(f"ERROR in indexer check: {e}")
+
+        if MISSING_SEARCH_INTERVAL_SECONDS > 0 and time.time() - last_missing_search >= MISSING_SEARCH_INTERVAL_SECONDS:
+            last_missing_search = time.time()
+            search_missing()
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
