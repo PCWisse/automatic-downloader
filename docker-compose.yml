@@ -251,6 +251,7 @@ services:
       # Daily "search everything monitored, released and missing" safety net
       # for items RSS sync scrolled past. 0 disables. See README.
       - MISSING_SEARCH_INTERVAL_SECONDS=86400  # 24 hours
+      - FAKE_CHECK_INTERVAL_SECONDS=300  # 5 minutes
     command: sh -c "pip install --no-cache-dir requests --quiet && python monitor.py"
     restart: unless-stopped
 
