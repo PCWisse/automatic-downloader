@@ -42,6 +42,11 @@ SUSTAINED_SECONDS = int(os.environ.get("SUSTAINED_SECONDS", 15 * 60))
 GRACE_PERIOD_SECONDS = int(os.environ.get("GRACE_PERIOD_SECONDS", 10 * 60))
 POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", 60))
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", 2))
+# A torrent whose swarm has seeders gets this long before it can be stopped for
+# being slow. Small swarms and VPN setups connect to peers gradually, so 15
+# minutes at ~0 KiB/s is normal for a torrent that would have worked fine --
+# stopping it there meant it never started again. 0 disables the extra patience.
+SWARM_PATIENCE_SECONDS = int(os.environ.get("SWARM_PATIENCE_SECONDS", 3 * 3600))
 PROGRESS_GUARD = float(os.environ.get("PROGRESS_GUARD", 0.20))  # 20%
 STATE_FILE = os.environ.get("RETRY_STATE_FILE", "/state/retry_state.json")
 
@@ -67,6 +72,7 @@ FAKE_CHECK_INTERVAL_SECONDS = int(os.environ.get("FAKE_CHECK_INTERVAL_SECONDS", 
 # A real video release never ships these. Malware uploaded under a new
 # episode's name does (e.g. "Show S29E04 1080p WEB H264-EZTV.exe").
 FAKE_EXTENSIONS = (".exe", ".scr", ".bat", ".cmd", ".com", ".lnk", ".msi", ".7z", ".rar", ".zip", ".iso")
+FAKE_MARKERS = ("selfextract", "self-extract", "self extract", "executable file")
 
 # Sonarr/Radarr health-check identifiers for "indexers are in backoff". Matched
 # on `source` rather than the message text, which is prose and changes.
@@ -347,7 +353,7 @@ def purge_fake_grabs() -> None:
             for rec in r.json().get("records", []):
                 names = [rec.get("title", ""), rec.get("outputPath") or ""]
                 names += [m for sm in rec.get("statusMessages", []) for m in [sm.get("title", "")] + sm.get("messages", [])]
-                if not any(n.lower().rstrip("'\" ").endswith(FAKE_EXTENSIONS) or "executable file" in n.lower() for n in names):
+                if not any(n.lower().rstrip("'\" ").endswith(FAKE_EXTENSIONS) or any(m in n.lower() for m in FAKE_MARKERS) for n in names):
                     continue
                 log(f"FAKE RELEASE ({app_name}): removing + blocklisting '{rec['title'][:70]}'")
                 d = requests.delete(
@@ -398,6 +404,10 @@ def check_once() -> None:
             continue
 
         if t["dlspeed"] >= SPEED_THRESHOLD_BPS:
+            low_since.pop(h, None)
+            continue
+
+        if t.get("num_complete", 0) > 0 and age < SWARM_PATIENCE_SECONDS:
             low_since.pop(h, None)
             continue
 
@@ -461,7 +471,7 @@ def main() -> None:
     log(
         f"config: threshold={SPEED_THRESHOLD_BPS/1024/1024:.2f} MiB/s, "
         f"sustained={SUSTAINED_SECONDS/60:.0f} min, grace={GRACE_PERIOD_SECONDS/60:.0f} min, "
-        f"poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_RETRIES}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
+        f"poll={POLL_INTERVAL_SECONDS}s, swarm_patience={SWARM_PATIENCE_SECONDS/3600:.0f} h, max_retries={MAX_RETRIES}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
         f"indexer_check={INDEXER_CHECK_INTERVAL_SECONDS/60:.0f} min, "
         f"missing_search={MISSING_SEARCH_INTERVAL_SECONDS/3600:.0f} h (0 = off), "
         f"fake_check={FAKE_CHECK_INTERVAL_SECONDS/60:.0f} min (0 = off)"

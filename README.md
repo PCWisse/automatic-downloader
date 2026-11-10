@@ -975,6 +975,7 @@ here — the only action it can take is *un*-parking something.
 | `INDEXER_CHECK_INTERVAL_SECONDS` | `900` (15 min) | How often to re-test indexers stuck in Sonarr/Radarr's backoff. Each retest hits a real tracker — don't lower this much |
 | `MISSING_SEARCH_INTERVAL_SECONDS` | `86400` (24 h) | How often speed-monitor starts a *Missing Episodes* / *Missing Movies* search in Sonarr/Radarr. Safety net for items RSS sync scrolled past (it only sees each tracker's newest uploads; *arr never retries on its own). `0` disables. Hits every indexer for every missing item, so keep it slow |
 | `FAKE_CHECK_INTERVAL_SECONDS` | `300` (5 min) | How often speed-monitor sweeps the Sonarr/Radarr queues for fake releases (an `.exe`/archive uploaded under a new episode's name) and removes + blocklists them, then re-searches. Left in the queue they block every real release. `0` disables |
+| `SWARM_PATIENCE_SECONDS` | `10800` (3 h) | A torrent whose swarm has seeders is not stopped for being slow until it is this old. Small swarms / VPNs connect to peers gradually, so a slow first 15 minutes is normal. `0` disables |
 
 **Watch it work:**
 
