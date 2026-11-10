@@ -892,7 +892,7 @@ impossible, not just less likely:
    long. Restarting a mostly-finished download to chase an unknown
    replacement is a bad trade
 4. If a download is **continuously** below `SPEED_THRESHOLD_BPS` (default
-   0.5 MiB/s) for `SUSTAINED_SECONDS` (default 15 min), it is **stopped** —
+   0.1 MiB/s) for `SUSTAINED_SECONDS` (default 15 min), it is **stopped** —
    `POST /api/v2/torrents/stop` — never deleted, never blocklisted. Recovering
    above the threshold even briefly resets the clock; only a genuinely
    sustained stall counts
