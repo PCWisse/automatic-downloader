@@ -966,7 +966,7 @@ here — the only action it can take is *un*-parking something.
 
 | Variable                  | Default                | Meaning                                                                    |
 | ------------------------- | ---------------------- | -------------------------------------------------------------------------- |
-| `SPEED_THRESHOLD_BPS`   | `524288` (0.5 MiB/s) | Below this = "slow"                                                        |
+| `SPEED_THRESHOLD_BPS`   | `104858` (0.1 MiB/s) | Below this = "slow"                                                        |
 | `SUSTAINED_SECONDS`     | `900` (15 min)       | How long "slow" must persist before acting                                 |
 | `GRACE_PERIOD_SECONDS`  | `600` (10 min)       | Downloads younger than this are never evaluated                            |
 | `PROGRESS_GUARD`        | `0.20` (20%)         | Downloads past this progress are never touched                             |

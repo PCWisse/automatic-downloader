@@ -235,7 +235,7 @@ services:
       - RADARR_API_KEY=${RADARR_API_KEY}
       # 0.5 MiB/s -- lowered after 10 concurrent downloads proved to naturally
       # split bandwidth thin per-torrent even when total throughput is fine
-      - SPEED_THRESHOLD_BPS=524288
+      - SPEED_THRESHOLD_BPS=104858
       - SUSTAINED_SECONDS=900                  # 15 min continuously below threshold -> act
       - GRACE_PERIOD_SECONDS=600                # ignore downloads younger than 10 min
       - POLL_INTERVAL_SECONDS=60
