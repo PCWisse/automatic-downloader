@@ -144,6 +144,7 @@ you (indexers, Usenet provider, subtitle languages).
 | `scripts/setup-smb.sh`                              | **Host** script — expose the library folder as a Windows SMB share for copying media in from a PC. See [Bringing in an existing library](#bringing-in-an-existing-library-from-another-pc) |
 | `scripts/setup-tailscale.sh`                        | **Host** script, optional — join a Tailscale tailnet and set Jellyfin's LAN Networks, for remote access with nothing exposed publicly. See [Remote access to Jellyfin](#remote-access-to-jellyfin) |
 | `scripts/prefer-english.sh`                         | **Host** script — flip Matroska track flags so English is the default audio on ITA/MULTi releases. See [Audio and subtitle language](#audio-and-subtitle-language)          |
+| `scripts/strip-subtitles.sh`                       | **Host** script — losslessly remux MKVs to drop unwanted subtitle tracks, so Jellyfin doesn't stall extracting them at playback start. See [Audio and subtitle language](#audio-and-subtitle-language) |
 | `docker-compose.novpn.yml`                           | ⚠ Full stack, no VPN — an alternative to`docker-compose.yml`, not an addition. See [ONE-TIME-SETUP.md](docs/ONE-TIME-SETUP.md#optional-running-the-whole-stack-without-a-vpn) |
 | `docker-compose.gpu-amd.yml`                         | Override, layered with `-f` on top of either compose file above — VAAPI for AMD/Intel GPUs instead of NVIDIA/NVENC. See [Using an AMD or Intel GPU instead of NVIDIA](#using-an-amd-or-intel-gpu-instead-of-nvidia) |
 | `docs/PROXMOX.md`                                    | Full runbook for a headless Proxmox box — bare metal → LXC → this stack, with VAAPI transcoding                                                                             |
@@ -632,6 +633,22 @@ loss, instant. Files with a single audio track or no English track are left
 alone. Worth running once over anything you copy in from elsewhere; the
 occasional file where Jellyfin still guesses wrong is a one-tap fix in the
 player (it remembers your choice for the rest of that series).
+
+**3. Too many subtitle tracks** — `scripts/strip-subtitles.sh` (host script,
+needs `mkvtoolnix` + `python3`). Jellyfin extracts *every* embedded subtitle
+track before a transcode can start, on every playback. Files with a dozen-plus
+tracks (typical for international UHD remuxes) can take 25–30 s to start, long
+enough for some clients (Chromecast) to give up. This remuxes the file keeping
+only the languages you want — lossless, but the other subtitle tracks are gone
+for good, so dry-run first:
+
+```bash
+scripts/strip-subtitles.sh --dry-run "/mnt/media/library/tv/Show Name"   # show only
+scripts/strip-subtitles.sh "/mnt/media/library/tv/Show Name"             # do it
+PREF_LANGS=dut,eng scripts/strip-subtitles.sh /path/to/one.mkv            # keep several (ISO 639-2)
+```
+
+Files with none of the wanted languages are left untouched.
 
 ## Everyday commands
 
