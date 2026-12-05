@@ -207,6 +207,60 @@ services:
       - jellyseerr-config:/app/config
     restart: unless-stopped
 
+  # --- Books, audiobooks, comics, magazines -------------------------------
+  # Not VPN-routed, same reasoning as Sonarr/Radarr: Kavita and Audiobookshelf
+  # only read files from disk. LazyLibrarian talks to Prowlarr + qBittorrent
+  # (which ARE behind the VPN); the downloading itself never leaves qBittorrent.
+  # Folders under ${MEDIA_ROOT}/library must exist and be owned by 1000:1000
+  # BEFORE first start (Docker would create them as root) -- scripts/setup-books.sh.
+  kavita:
+    image: lscr.io/linuxserver/kavita:latest
+    container_name: kavita
+    ports:
+      - ${BIND_ADDRESS:-127.0.0.1}:5000:5000
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - kavita-config:/config
+      - ${MEDIA_ROOT}/library/books:/books
+      - ${MEDIA_ROOT}/library/comics:/comics
+      - ${MEDIA_ROOT}/library/magazines:/magazines
+    restart: unless-stopped
+
+  audiobookshelf:
+    image: ghcr.io/advplyr/audiobookshelf:latest
+    container_name: audiobookshelf
+    ports:
+      - ${BIND_ADDRESS:-127.0.0.1}:13378:80
+    environment:
+      - AUDIOBOOKSHELF_UID=1000
+      - AUDIOBOOKSHELF_GID=1000
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - audiobookshelf-config:/config
+      - audiobookshelf-metadata:/metadata
+      - ${MEDIA_ROOT}/library/audiobooks:/audiobooks
+    restart: unless-stopped
+
+  # Finds + sorts books, audiobooks, magazines and comics -- the "Sonarr/Radarr"
+  # of this group. Sees the whole ${MEDIA_ROOT} as /data, exactly like the other
+  # downloaders, so qBittorrent's finished files and the library share a path.
+  lazylibrarian:
+    image: lscr.io/linuxserver/lazylibrarian:latest
+    container_name: lazylibrarian
+    ports:
+      - ${BIND_ADDRESS:-127.0.0.1}:5299:5299
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - lazylibrarian-config:/config
+      - ${MEDIA_ROOT}:/data
+    restart: unless-stopped
+
   recyclarr:
     image: ghcr.io/recyclarr/recyclarr:8
     container_name: recyclarr
@@ -322,3 +376,7 @@ volumes:
   jellyfin-config:
   jellyfin-cache:
   jellyseerr-config:
+  kavita-config:
+  audiobookshelf-config:
+  audiobookshelf-metadata:
+  lazylibrarian-config:
