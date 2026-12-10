@@ -155,6 +155,8 @@ you (indexers, Usenet provider, subtitle languages).
 | `setup/configure.py`                                 | One-shot API-based configurator —`docker compose run --rm setup`. Idempotent                                                                                             |
 | `recyclarr-config/configs/*.yml`                     | Quality profile sync config for Sonarr/Radarr, written by `recyclarr config create`.**Contains API keys** — same secret status as `.env`, and git-ignored          |
 | `speed-monitor/monitor.py`                           | ⚠ Custom-built, not an off-the-shelf project — see[Download quality and speed controls](#download-quality-and-speed-controls)                                              |
+| `media-mcp/server.py`                                | AI-assistant tool server (MCP) — request films/series and fix stuck downloads by chatting. See [AI assistant](#ai-assistant-media-mcp) |
+| `CLAUDE.md`, `.claude/skills/`                       | Context and workflows (`/aanvragen`, `/mist`) for Claude Code in this folder. See [AI assistant](#ai-assistant-media-mcp) |
 
 ## 1. Create your `.env`
 
@@ -1103,6 +1105,57 @@ allow re-litigating them from scratch.
 `QBITTORRENT_PASSWORD` in `.env`) plus Sonarr/Radarr API keys
 (`SONARR_API_KEY` / `RADARR_API_KEY` in `.env`) — the app-level API keys
 already used elsewhere don't grant qBittorrent access, and vice versa.
+
+## AI assistant (media-mcp)
+
+Instead of clicking through Jellyseerr, Sonarr and qBittorrent, you can ask an AI
+assistant: *"vraag Severance aan"*, *"ik mis aflevering 4 van Dragon Ball Daima"*.
+Three pieces make that work:
+
+| Piece | What it is |
+|---|---|
+| `media-mcp` container | An [MCP](https://modelcontextprotocol.io) server: the stack as a fixed set of tools any MCP client can call. Port 8765 |
+| `CLAUDE.md` | Context Claude Code loads in this folder: ports, gotchas, house rules |
+| `.claude/skills/aanvragen`, `.claude/skills/mist` | Step-by-step workflows: request a title; find out why something is missing and fix it |
+
+**Tools** (`media-mcp/server.py`):
+
+| Tool | Does |
+|---|---|
+| `search_media` | Search films/series (Jellyseerr/TMDB), shows if already available or requested |
+| `request_media` | Request a film or series (all or chosen seasons) |
+| `list_requests` | Recent requests and their status |
+| `media_status` | Seasons on disk, every missing aired episode and its download, or a film's state |
+| `download_queue` | Sonarr + Radarr queue joined with live torrent speed/progress/seeds; stopped torrents flagged |
+| `find_releases` | Search indexers for one episode/film, best-seeded first, with rejection reasons |
+| `stack_health` | Sonarr/Radarr health warnings, free disk, qBittorrent connection + public IP |
+| `grab_release` | Download a specific release, also one the profile rejects (e.g. 1080p) |
+| `remove_from_queue` | Remove (optionally blocklist) a download — destructive |
+| `search_again` | Let Sonarr/Radarr search automatically again |
+| `resume_download` | Start a stopped torrent |
+
+**Setup:**
+
+1. Put a long random token in `.env`: `MEDIA_MCP_TOKEN=` + output of `openssl rand -hex 32`.
+2. `docker compose up -d media-mcp`. It reads Jellyseerr's API key from Jellyseerr's
+   own config volume (mounted read-only), so there is no extra key to copy.
+3. Connect Claude Code (run in this folder; the token stays out of git):
+
+   ```
+   claude mcp add --transport http --scope local media http://localhost:8765/mcp \
+     --header "Authorization: Bearer $(grep '^MEDIA_MCP_TOKEN=' .env | cut -d= -f2)"
+   ```
+
+4. Start `claude` in this folder and just ask, or type `/aanvragen` or `/mist`.
+
+**Security:** every request needs the bearer token, and the server can remove
+downloads. Keep port 8765 on your LAN or tailnet (`BIND_ADDRESS`), never forward
+it to the internet. Claude Code asks permission before each tool call unless you
+allow it; allow the read-only tools freely, keep `remove_from_queue` on "ask".
+
+**Later, your own app:** the same server works for any MCP client, e.g. an app
+built on the Claude Agent SDK — point it at `http://<server>:8765/mcp` with the
+same header. Nothing here is specific to Claude Code.
 
 ## Live app settings not stored in this repo
 
