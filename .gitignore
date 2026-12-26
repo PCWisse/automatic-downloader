@@ -21,6 +21,10 @@ recyclarr-config/resources/
 recyclarr-config/state/
 speed-monitor/state/
 
+# Claude Code: per-machine files (skills in .claude/skills/ ARE committed)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
 # Windows / editor noise
 Thumbs.db
 desktop.ini
