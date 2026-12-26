@@ -989,14 +989,28 @@ impossible, not just less likely:
    `POST /api/v2/torrents/stop` — never deleted, never blocklisted. Recovering
    above the threshold even briefly resets the clock; only a genuinely
    sustained stall counts
-5. A **different** release for the same episode/movie is fetched fresh via
-   `GET /api/v3/release` and grabbed via `POST /api/v3/release` — the same
-   two-step flow Sonarr/Radarr's own "Interactive Search" UI uses internally.
-   Already-tried release titles and anything Sonarr/Radarr already rejected
-   are skipped
-6. After `MAX_RETRIES` stopped attempts (default 2) on the *same* episode or
-   movie, whichever stopped candidate got the **furthest progress** is
-   resumed — `POST /api/v2/torrents/start` — and treated as the final answer.
+5. A **different** release of the same quality for the same episode/movie is
+   fetched fresh via `GET /api/v3/release` and grabbed via
+   `POST /api/v3/release` — the same two-step flow Sonarr/Radarr's own
+   "Interactive Search" UI uses internally. The best-seeded one wins.
+   Already-tried releases and full-season packs are skipped, and so is
+   anything Sonarr/Radarr rejected — **except** "Release in queue …": the
+   stopped download is still in the queue, so *every* other release carries
+   that rejection. Honouring it meant this step never found anything (the logs
+   showed "no untried, non-rejected alternative" every single time)
+6. After `MAX_RETRIES` same-quality attempts (default 2: the original plus one
+   alternative), or when there is no same-quality alternative left, it falls
+   back **once** to a `FALLBACK_RESOLUTION` release (default 1080p). That one
+   is grabbed past the quality profile, so a 2160p-only profile like
+   `WEB-2160p` gets a 1080p file instead of nothing. Only the "not wanted in
+   profile" rejection is overruled for it — size limits and the language /
+   x265 custom formats still apply. Sonarr/Radarr imports it normally and
+   will still upgrade it if a 4K release turns up later. Typical case: old
+   4K releases list 30–40 seeders that are unreachable, while the 1080p
+   release of the same episode has 150 and finishes in minutes
+7. If the fallback is slow too, or nothing is left to try, whichever stopped
+   candidate got the **furthest progress** is resumed —
+   `POST /api/v2/torrents/start` — and treated as the final answer.
    The others are left stopped, exactly as they were, for you to clean up
    manually if you want the disk space back. This episode is then never
    auto-managed again, even if the resumed one is later slow too
@@ -1063,7 +1077,8 @@ here — the only action it can take is *un*-parking something.
 | `SUSTAINED_SECONDS`     | `900` (15 min)       | How long "slow" must persist before acting                                 |
 | `GRACE_PERIOD_SECONDS`  | `600` (10 min)       | Downloads younger than this are never evaluated                            |
 | `PROGRESS_GUARD`        | `0.20` (20%)         | Downloads past this progress are never touched                             |
-| `MAX_RETRIES`           | `2`                  | Stopped attempts allowed before picking the best and giving up on the rest |
+| `MAX_RETRIES`           | `2`                  | Same-quality attempts (original + alternatives) before falling back to `FALLBACK_RESOLUTION` |
+| `FALLBACK_RESOLUTION`   | `1080`               | Resolution grabbed — past the quality profile — once same-quality releases are all slow. `0` disables: then it picks the best stopped attempt straight away |
 | `POLL_INTERVAL_SECONDS` | `60`                 | How often it checks                                                        |
 | `INDEXER_CHECK_INTERVAL_SECONDS` | `900` (15 min) | How often to re-test indexers stuck in Sonarr/Radarr's backoff. Each retest hits a real tracker — don't lower this much |
 | `MISSING_SEARCH_INTERVAL_SECONDS` | `86400` (24 h) | How often speed-monitor starts a *Missing Episodes* / *Missing Movies* search in Sonarr/Radarr. Safety net for items RSS sync scrolled past (it only sees each tracker's newest uploads; *arr never retries on its own). `0` disables. Hits every indexer for every missing item, so keep it slow |

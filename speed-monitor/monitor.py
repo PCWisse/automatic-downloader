@@ -1,10 +1,13 @@
 """
 Watches active qBittorrent downloads. If one sustains below SPEED_THRESHOLD_BPS
 for SUSTAINED_SECONDS, it is STOPPED (not deleted -- progress is preserved) and
-a different release for the same episode/movie is grabbed to try instead.
-After MAX_RETRIES attempts, whichever stopped candidate made the most progress
-is resumed as the final answer; the rest are left stopped, untouched, for you
-to clean up manually if you want the disk space back.
+a different release of the same quality for the same episode/movie is grabbed
+to try instead. After MAX_RETRIES same-quality attempts it falls back once to a
+FALLBACK_RESOLUTION (default 1080p) release, even though the quality profile
+does not allow that resolution. If that is slow too, or nothing is left to try,
+whichever stopped candidate made the most progress is resumed as the final
+answer; the rest are left stopped, untouched, for you to clean up manually if
+you want the disk space back.
 
 This is deliberately conservative compared to an earlier version of this
 script, which deleted the slow download outright on every retry. That version
@@ -42,6 +45,12 @@ SUSTAINED_SECONDS = int(os.environ.get("SUSTAINED_SECONDS", 15 * 60))
 GRACE_PERIOD_SECONDS = int(os.environ.get("GRACE_PERIOD_SECONDS", 10 * 60))
 POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", 60))
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", 2))
+# Resolution (e.g. 1080) to fall back to once MAX_RETRIES same-quality attempts
+# were all slow. Old 4K releases often have a handful of unreachable seeders
+# while the 1080p release of the same episode is well seeded. Grabbed by hand,
+# so the quality profile need not allow it; Sonarr/Radarr still upgrades it
+# later if a better release turns up. 0 disables the fallback.
+FALLBACK_RESOLUTION = int(os.environ.get("FALLBACK_RESOLUTION", 1080))
 # A torrent whose swarm has seeders gets this long before it can be stopped for
 # being slow. Small swarms and VPN setups connect to peers gradually, so 15
 # minutes at ~0 KiB/s is normal for a torrent that would have worked fine --
@@ -204,12 +213,44 @@ def find_owning_app(torrent_hash: str) -> tuple[str, str, str, dict] | None:
     return None
 
 
-def grab_alternative_release(app_name: str, base_url: str, api_key: str, rec: dict, already_tried_titles: set[str]) -> bool:
-    """Search fresh candidates and grab the best one not already tried. Returns True if a grab was made."""
+def rejection_texts(release: dict) -> list[str]:
+    # Plain strings in Sonarr v4 / Radarr v5; tolerate the object form too.
+    return [r if isinstance(r, str) else (r.get("reason") or r.get("message") or "") for r in release.get("rejections") or []]
+
+
+def is_acceptable(release: dict, fallback: bool) -> bool:
+    """Whether a release may be grabbed despite Sonarr/Radarr's rejections.
+
+    The slow download we just stopped is still in the queue, so EVERY other
+    release comes back rejected with "Release in queue ..." -- honouring that
+    meant the alternative search could never find anything. Those rejections
+    are ignored. In fallback mode "<quality> is not wanted in profile" is
+    ignored too, but only for FALLBACK_RESOLUTION. Every other rejection (size
+    limits, language/x265 custom formats, unknown series, ...) still counts.
+    """
+    resolution = release.get("quality", {}).get("quality", {}).get("resolution")
+    if fallback and resolution != FALLBACK_RESOLUTION:
+        return False
+    for text in rejection_texts(release):
+        if "in queue" in text.lower():
+            continue
+        if fallback and "not wanted in profile" in text.lower():
+            continue
+        return False
+    return True
+
+
+def grab_alternative_release(app_name: str, base_url: str, api_key: str, rec: dict, tried: set[str], fallback: bool = False) -> bool:
+    """Search fresh candidates and grab the best-seeded one not already tried.
+
+    fallback=False: releases the quality profile accepts. fallback=True: a
+    FALLBACK_RESOLUTION release, grabbed past the profile. Returns True if a
+    grab was made. `tried` holds release titles, torrent names and hashes."""
     id_field = "episodeId" if app_name == "sonarr" else "movieId"
     media_id = rec.get(id_field)
     if not media_id:
         return False
+    kind = f"{FALLBACK_RESOLUTION}p fallback" if fallback else "alternative"
 
     try:
         r = requests.get(
@@ -224,14 +265,22 @@ def grab_alternative_release(app_name: str, base_url: str, api_key: str, rec: di
         log(f"WARN: release search failed for {app_name} {id_field}={media_id}: {e}")
         return False
 
-    # Skip anything Sonarr/Radarr already rejected (quality/size/seeder
-    # filters already applied) and anything with a title we've already tried.
-    viable = [c for c in candidates if not c.get("rejected") and c.get("title") not in already_tried_titles]
+    tried_lower = {t.lower() for t in tried if t}
+    viable = [
+        c for c in candidates
+        if is_acceptable(c, fallback)
+        and not c.get("fullSeason")  # a whole season to replace one slow episode: no
+        and (c.get("title") or "").lower() not in tried_lower
+        and (c.get("infoHash") or "").lower() not in tried_lower
+        and (c.get("protocol") != "torrent" or (c.get("seeders") or 0) > 0)
+    ]
     if not viable:
-        log(f"no untried, non-rejected alternative releases available for {app_name} {id_field}={media_id}")
+        log(f"no untried {kind} release available for {app_name} {id_field}={media_id}")
         return False
 
-    pick = viable[0]  # release search results are already ranked by score
+    # Slowness is the problem being solved, so the best-seeded one wins.
+    # Python's sort is stable: ties keep Sonarr/Radarr's own score order.
+    pick = sorted(viable, key=lambda c: c.get("seeders") or 0, reverse=True)[0]
     try:
         r = requests.post(
             f"{base_url}/api/v3/release",
@@ -240,10 +289,10 @@ def grab_alternative_release(app_name: str, base_url: str, api_key: str, rec: di
             timeout=30,
         )
         r.raise_for_status()
-        log(f"grabbed alternative release via {app_name}: {pick['title'][:70]}")
+        log(f"grabbed {kind} release via {app_name} ({pick.get('seeders')} seeders): {pick['title'][:70]}")
         return True
     except requests.RequestException as e:
-        log(f"ERROR: failed to grab alternative release: {e}")
+        log(f"ERROR: failed to grab {kind} release: {e}")
         return False
 
 
@@ -375,7 +424,7 @@ def purge_fake_grabs() -> None:
 
 
 def resolve_episode(key: str) -> None:
-    """MAX_RETRIES reached: pick the best-progressed stopped candidate, resume
+    """Out of options: pick the best-progressed stopped candidate, resume
     it, leave the rest stopped (never deleted), and stop managing this item."""
     attempts = state[key]["attempts"]
     best = max(attempts, key=lambda a: a["progress"])
@@ -449,17 +498,37 @@ def check_once() -> None:
 
         log(f"STOPPING (sustained slow, {t['progress']*100:.0f}% progress -- kept, not deleted): {t['name'][:60]}")
         qbit_stop(h)
-        entry["attempts"].append({"hash": h, "title": t["name"], "progress": t["progress"]})
+        entry["attempts"].append({
+            "hash": h,
+            "title": t["name"],
+            "release": rec.get("title"),  # indexer title; often differs from the torrent name
+            "progress": t["progress"],
+            "fallback": entry.get("fallback", False),
+        })
         save_state()
         low_since.pop(h, None)
 
-        attempt_count = len(entry["attempts"])
-        if attempt_count >= MAX_RETRIES:
+        tried = {v for a in entry["attempts"] for v in (a["hash"], a["title"], a.get("release"))}
+        same_quality = sum(1 for a in entry["attempts"] if not a.get("fallback"))
+
+        if entry.get("fallback"):
+            # The fallback was slow as well -- nothing left to try.
             resolve_episode(key)
-        else:
-            already_tried = {a["title"] for a in entry["attempts"]}
-            log(f"trying alternative release ({attempt_count}/{MAX_RETRIES} attempts so far) for {key}")
-            grab_alternative_release(app_name, base_url, api_key, rec, already_tried)
+            continue
+
+        if same_quality < MAX_RETRIES:
+            log(f"trying alternative release ({same_quality}/{MAX_RETRIES} attempts so far) for {key}")
+            if grab_alternative_release(app_name, base_url, api_key, rec, tried):
+                continue
+
+        if FALLBACK_RESOLUTION > 0:
+            log(f"same quality exhausted for {key} -- falling back to {FALLBACK_RESOLUTION}p")
+            if grab_alternative_release(app_name, base_url, api_key, rec, tried, fallback=True):
+                entry["fallback"] = True
+                save_state()
+                continue
+
+        resolve_episode(key)
 
     for h in list(low_since.keys()):
         if h not in seen_hashes:
@@ -471,7 +540,7 @@ def main() -> None:
     log(
         f"config: threshold={SPEED_THRESHOLD_BPS/1024/1024:.2f} MiB/s, "
         f"sustained={SUSTAINED_SECONDS/60:.0f} min, grace={GRACE_PERIOD_SECONDS/60:.0f} min, "
-        f"poll={POLL_INTERVAL_SECONDS}s, swarm_patience={SWARM_PATIENCE_SECONDS/3600:.0f} h, max_retries={MAX_RETRIES}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
+        f"poll={POLL_INTERVAL_SECONDS}s, swarm_patience={SWARM_PATIENCE_SECONDS/3600:.0f} h, max_retries={MAX_RETRIES}, fallback={str(FALLBACK_RESOLUTION) + 'p' if FALLBACK_RESOLUTION else 'off'}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
         f"indexer_check={INDEXER_CHECK_INTERVAL_SECONDS/60:.0f} min, "
         f"missing_search={MISSING_SEARCH_INTERVAL_SECONDS/3600:.0f} h (0 = off), "
         f"fake_check={FAKE_CHECK_INTERVAL_SECONDS/60:.0f} min (0 = off)"

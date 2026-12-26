@@ -307,6 +307,9 @@ services:
       - MISSING_SEARCH_INTERVAL_SECONDS=86400  # 24 hours
       - FAKE_CHECK_INTERVAL_SECONDS=300  # 5 minutes
       - SWARM_PATIENCE_SECONDS=10800  # 3 hours
+      # After MAX_RETRIES slow same-quality attempts, grab one release at this
+      # resolution instead (past the quality profile). 0 disables. See README.
+      - FALLBACK_RESOLUTION=1080
     command: sh -c "pip install --no-cache-dir requests --quiet && python monitor.py"
     restart: unless-stopped
 

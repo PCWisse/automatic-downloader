@@ -269,6 +269,7 @@ services:
       - GRACE_PERIOD_SECONDS=600
       - POLL_INTERVAL_SECONDS=60
       - MAX_RETRIES=2
+      - FALLBACK_RESOLUTION=1080
       - PROGRESS_GUARD=0.20
       - INDEXER_CHECK_INTERVAL_SECONDS=900
     command: sh -c "pip install --no-cache-dir requests --quiet && python monitor.py"
