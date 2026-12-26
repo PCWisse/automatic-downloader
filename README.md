@@ -985,7 +985,7 @@ impossible, not just less likely:
    long. Restarting a mostly-finished download to chase an unknown
    replacement is a bad trade
 4. If a download is **continuously** below `SPEED_THRESHOLD_BPS` (default
-   0.5 MiB/s) for `SUSTAINED_SECONDS` (default 15 min), it is **stopped** —
+   0.1 MiB/s) for `SUSTAINED_SECONDS` (default 15 min), it is **stopped** —
    `POST /api/v2/torrents/stop` — never deleted, never blocklisted. Recovering
    above the threshold even briefly resets the clock; only a genuinely
    sustained stall counts
@@ -1059,13 +1059,16 @@ here — the only action it can take is *un*-parking something.
 
 | Variable                  | Default                | Meaning                                                                    |
 | ------------------------- | ---------------------- | -------------------------------------------------------------------------- |
-| `SPEED_THRESHOLD_BPS`   | `524288` (0.5 MiB/s) | Below this = "slow"                                                        |
+| `SPEED_THRESHOLD_BPS`   | `104858` (0.1 MiB/s) | Below this = "slow"                                                        |
 | `SUSTAINED_SECONDS`     | `900` (15 min)       | How long "slow" must persist before acting                                 |
 | `GRACE_PERIOD_SECONDS`  | `600` (10 min)       | Downloads younger than this are never evaluated                            |
 | `PROGRESS_GUARD`        | `0.20` (20%)         | Downloads past this progress are never touched                             |
 | `MAX_RETRIES`           | `2`                  | Stopped attempts allowed before picking the best and giving up on the rest |
 | `POLL_INTERVAL_SECONDS` | `60`                 | How often it checks                                                        |
 | `INDEXER_CHECK_INTERVAL_SECONDS` | `900` (15 min) | How often to re-test indexers stuck in Sonarr/Radarr's backoff. Each retest hits a real tracker — don't lower this much |
+| `MISSING_SEARCH_INTERVAL_SECONDS` | `86400` (24 h) | How often speed-monitor starts a *Missing Episodes* / *Missing Movies* search in Sonarr/Radarr. Safety net for items RSS sync scrolled past (it only sees each tracker's newest uploads; *arr never retries on its own). `0` disables. Hits every indexer for every missing item, so keep it slow |
+| `FAKE_CHECK_INTERVAL_SECONDS` | `300` (5 min) | How often speed-monitor sweeps the Sonarr/Radarr queues for fake releases (an `.exe`/archive uploaded under a new episode's name) and removes + blocklists them, then re-searches. Left in the queue they block every real release. `0` disables |
+| `SWARM_PATIENCE_SECONDS` | `10800` (3 h) | A torrent whose swarm has seeders is not stopped for being slow until it is this old. Small swarms / VPNs connect to peers gradually, so a slow first 15 minutes is normal. `0` disables |
 
 **Watch it work:**
 

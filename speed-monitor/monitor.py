@@ -37,11 +37,16 @@ SONARR_API_KEY = os.environ["SONARR_API_KEY"]
 RADARR_URL = os.environ["RADARR_URL"]
 RADARR_API_KEY = os.environ["RADARR_API_KEY"]
 
-SPEED_THRESHOLD_BPS = int(os.environ.get("SPEED_THRESHOLD_BPS", 512 * 1024))  # 0.5 MiB/s
+SPEED_THRESHOLD_BPS = int(os.environ.get("SPEED_THRESHOLD_BPS", 104858))  # 0.1 MiB/s
 SUSTAINED_SECONDS = int(os.environ.get("SUSTAINED_SECONDS", 15 * 60))
 GRACE_PERIOD_SECONDS = int(os.environ.get("GRACE_PERIOD_SECONDS", 10 * 60))
 POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", 60))
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", 2))
+# A torrent whose swarm has seeders gets this long before it can be stopped for
+# being slow. Small swarms and VPN setups connect to peers gradually, so 15
+# minutes at ~0 KiB/s is normal for a torrent that would have worked fine --
+# stopping it there meant it never started again. 0 disables the extra patience.
+SWARM_PATIENCE_SECONDS = int(os.environ.get("SWARM_PATIENCE_SECONDS", 3 * 3600))
 PROGRESS_GUARD = float(os.environ.get("PROGRESS_GUARD", 0.20))  # 20%
 STATE_FILE = os.environ.get("RETRY_STATE_FILE", "/state/retry_state.json")
 
@@ -52,6 +57,22 @@ ACTIVE_STATES = {"downloading", "stalledDL", "metaDL", "forcedDL"}
 # request to a real tracker, so this must not run on the 60s download loop.
 INDEXER_CHECK_INTERVAL_SECONDS = int(os.environ.get("INDEXER_CHECK_INTERVAL_SECONDS", 15 * 60))
 
+# How often to ask Sonarr/Radarr to search for everything monitored, already
+# released and still missing. 0 disables it. RSS sync only sees each tracker's
+# newest uploads, so an episode whose good release lands during a busy hour
+# (e.g. a Friday with several new episodes) can scroll past it and is never
+# searched again -- *arr does not retry back-catalogue searches on its own.
+MISSING_SEARCH_INTERVAL_SECONDS = int(os.environ.get("MISSING_SEARCH_INTERVAL_SECONDS", 24 * 3600))
+
+
+# How often to sweep the Sonarr/Radarr queues for fake releases (see
+# purge_fake_grabs). 0 disables it. Cheap: one queue request per app.
+FAKE_CHECK_INTERVAL_SECONDS = int(os.environ.get("FAKE_CHECK_INTERVAL_SECONDS", 5 * 60))
+
+# A real video release never ships these. Malware uploaded under a new
+# episode's name does (e.g. "Show S29E04 1080p WEB H264-EZTV.exe").
+FAKE_EXTENSIONS = (".exe", ".scr", ".bat", ".cmd", ".com", ".lnk", ".msi", ".7z", ".rar", ".zip", ".iso")
+FAKE_MARKERS = ("selfextract", "self-extract", "self extract", "executable file")
 
 # Sonarr/Radarr health-check identifiers for "indexers are in backoff". Matched
 # on `source` rather than the message text, which is prose and changes.
@@ -59,6 +80,13 @@ INDEXER_HEALTH_SOURCES = {"IndexerStatusCheck", "IndexerLongTermStatusCheck"}
 
 # Unix timestamp of the last indexer sweep. 0 = never, so the first cycle runs.
 last_indexer_check: float = 0.0
+
+# Same, for the missing-item search. Starts at "now" rather than 0 so a
+# restart doesn't fire a full search against every tracker each time.
+last_missing_search: float = time.time()
+
+# Unix timestamp of the last fake-release sweep. 0 = never.
+last_fake_check: float = 0.0
 
 # hash -> unix timestamp when it first dropped below the threshold.
 # In-memory only -- resetting this on restart just gives a slow torrent a
@@ -288,6 +316,64 @@ def check_indexers() -> None:
         retest_stuck_indexers(app_name, base_url, api_key)
 
 
+def search_missing() -> None:
+    for app_name, base_url, api_key, command in (
+        ("sonarr", SONARR_URL, SONARR_API_KEY, "MissingEpisodeSearch"),
+        ("radarr", RADARR_URL, RADARR_API_KEY, "MissingMoviesSearch"),
+    ):
+        try:
+            r = requests.post(
+                f"{base_url}/api/v3/command",
+                headers={"X-Api-Key": api_key},
+                json={"name": command},
+                timeout=30,
+            )
+            r.raise_for_status()
+            log(f"missing-search: started {command} on {app_name}")
+        except Exception as e:
+            log(f"ERROR starting {command} on {app_name}: {e}")
+
+
+def purge_fake_grabs() -> None:
+    """Remove + blocklist queue items that are obviously not video (executables,
+    archives), then search again.
+
+    Fake uploads appear on public trackers before an episode airs. Sonarr grabs
+    one, refuses to import it, and leaves it in the queue -- where it then
+    blocks every real release with "Release in queue already meets cutoff", so
+    the episode just never arrives."""
+    for app_name, base_url, api_key, id_field, command, ids_field in (
+        ("sonarr", SONARR_URL, SONARR_API_KEY, "episodeId", "EpisodeSearch", "episodeIds"),
+        ("radarr", RADARR_URL, RADARR_API_KEY, "movieId", "MoviesSearch", "movieIds"),
+    ):
+        headers = {"X-Api-Key": api_key}
+        try:
+            r = requests.get(f"{base_url}/api/v3/queue", headers=headers, params={"pageSize": 500}, timeout=30)
+            r.raise_for_status()
+            for rec in r.json().get("records", []):
+                names = [rec.get("title", ""), rec.get("outputPath") or ""]
+                names += [m for sm in rec.get("statusMessages", []) for m in [sm.get("title", "")] + sm.get("messages", [])]
+                if not any(n.lower().rstrip("'\" ").endswith(FAKE_EXTENSIONS) or any(m in n.lower() for m in FAKE_MARKERS) for n in names):
+                    continue
+                log(f"FAKE RELEASE ({app_name}): removing + blocklisting '{rec['title'][:70]}'")
+                d = requests.delete(
+                    f"{base_url}/api/v3/queue/{rec['id']}",
+                    headers=headers,
+                    params={"removeFromClient": "true", "blocklist": "true"},
+                    timeout=30,
+                )
+                d.raise_for_status()
+                if rec.get(id_field):
+                    requests.post(
+                        f"{base_url}/api/v3/command",
+                        headers=headers,
+                        json={"name": command, ids_field: [rec[id_field]]},
+                        timeout=30,
+                    ).raise_for_status()
+        except Exception as e:
+            log(f"ERROR in fake-release sweep on {app_name}: {e}")
+
+
 def resolve_episode(key: str) -> None:
     """MAX_RETRIES reached: pick the best-progressed stopped candidate, resume
     it, leave the rest stopped (never deleted), and stop managing this item."""
@@ -318,6 +404,10 @@ def check_once() -> None:
             continue
 
         if t["dlspeed"] >= SPEED_THRESHOLD_BPS:
+            low_since.pop(h, None)
+            continue
+
+        if t.get("num_complete", 0) > 0 and age < SWARM_PATIENCE_SECONDS:
             low_since.pop(h, None)
             continue
 
@@ -381,14 +471,16 @@ def main() -> None:
     log(
         f"config: threshold={SPEED_THRESHOLD_BPS/1024/1024:.2f} MiB/s, "
         f"sustained={SUSTAINED_SECONDS/60:.0f} min, grace={GRACE_PERIOD_SECONDS/60:.0f} min, "
-        f"poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_RETRIES}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
-        f"indexer_check={INDEXER_CHECK_INTERVAL_SECONDS/60:.0f} min"
+        f"poll={POLL_INTERVAL_SECONDS}s, swarm_patience={SWARM_PATIENCE_SECONDS/3600:.0f} h, max_retries={MAX_RETRIES}, progress_guard={PROGRESS_GUARD*100:.0f}%, "
+        f"indexer_check={INDEXER_CHECK_INTERVAL_SECONDS/60:.0f} min, "
+        f"missing_search={MISSING_SEARCH_INTERVAL_SECONDS/3600:.0f} h (0 = off), "
+        f"fake_check={FAKE_CHECK_INTERVAL_SECONDS/60:.0f} min (0 = off)"
     )
     load_state()
     qbit_login()
     log("qBittorrent login OK")
 
-    global last_indexer_check
+    global last_indexer_check, last_missing_search, last_fake_check
     while True:
         try:
             check_once()
@@ -402,6 +494,14 @@ def main() -> None:
                 check_indexers()
             except Exception as e:
                 log(f"ERROR in indexer check: {e}")
+
+        if FAKE_CHECK_INTERVAL_SECONDS > 0 and time.time() - last_fake_check >= FAKE_CHECK_INTERVAL_SECONDS:
+            last_fake_check = time.time()
+            purge_fake_grabs()
+
+        if MISSING_SEARCH_INTERVAL_SECONDS > 0 and time.time() - last_missing_search >= MISSING_SEARCH_INTERVAL_SECONDS:
+            last_missing_search = time.time()
+            search_missing()
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
